@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Consumo de combustible de camiones</title>
+<meta name="claude:search" content="Calculadora de consumo de combustible para una flota de camiones. Se cargan la patente, la fecha, los litros y los kilómetros de cada carga y la página calcula km por litro y litros cada 100 km entre cargas consecutivas, con resumen por camión. Pide usuario y clave antes de mostrar los datos.">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1d2330;--mut:#6b7280;--ac:#2563eb;--ok:#15803d;--warn:#b45309;--bd:#e5e7eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1218;--card:#181c25;--tx:#e8ebf1;--mut:#9aa3b2;--ac:#60a5fa;--ok:#4ade80;--warn:#fbbf24;--bd:#2a3140}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx);padding:20px}
+main{max-width:980px;margin:0 auto;display:grid;gap:16px}
+h1{font-size:22px;margin:0}
+h2{font-size:16px;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px}
+p.note{color:var(--mut);margin:6px 0 0;font-size:13px}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+label{display:grid;gap:4px;font-size:13px;color:var(--mut)}
+input{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;width:100%}
+button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:9px 14px;background:var(--ac);color:#fff}
+button.sec{background:transparent;color:var(--ac);border:1px solid var(--bd)}
+button.del{background:transparent;color:#dc2626;padding:4px 8px;border:1px solid var(--bd)}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:right;padding:8px 10px;border-bottom:1px solid var(--bd);white-space:nowrap}
+th:first-child,td:first-child,th.l,td.l{text-align:left}
+th{color:var(--mut);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+.num{font-variant-numeric:tabular-nums}
+.warn{color:var(--warn)}
+.good{color:var(--ok);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.kpi{border:1px solid var(--bd);border-radius:10px;padding:12px}
+.kpi b{display:block;font-size:20px;margin-top:4px}
+.msg{min-height:20px;font-size:13px;margin-top:8px}
+.empty{color:var(--mut);text-align:center;padding:18px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main id="app" style="display:none">
+  <section class="card">
+    <div class="row">
+      <h1>Consumo de combustible de camiones</h1>
+      <button class="sec" id="btn-borrar-todo" type="button">Borrar todos los datos</button>
+    </div>
+    <p class="note">Cargá cada factura de combustible con la patente, los litros cargados y el kilometraje que marcaba el camión en ese momento. El cálculo supone que el tanque se llena completo en cada carga.</p>
+  </section>
+
+  <section class="card">
+    <h2>Nueva carga</h2>
+    <form id="f-form" autocomplete="off">
+      <label>Patente
+        <input id="f-patente" type="text" required placeholder="AB123CD" style="text-transform:uppercase">
+      </label>
+      <label>Fecha
+        <input id="f-fecha" type="date">
+      </label>
+      <label>Litros cargados
+        <input id="f-litros" type="number" step="0.01" min="0" required placeholder="0">
+      </label>
+      <label>Kilómetros del camión
+        <input id="f-km" type="number" step="1" min="0" required placeholder="0">
+      </label>
+      <div><button type="submit">Agregar carga</button></div>
+    </form>
+    <div class="msg" id="msg" role="status"></div>
+  </section>
+
+  <section class="card">
+    <h2>Resumen por camión</h2>
+    <div id="resumen" class="grid"><div class="empty">Todavía no hay datos.</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Cargas y consumo entre cargas consecutivas</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">Patente</th>
+            <th class="l">Fecha</th>
+            <th>Km anterior</th>
+            <th>Km actual</th>
+            <th>Km recorridos</th>
+            <th>Litros</th>
+            <th>Km por litro</th>
+            <th>L cada 100 km</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="tabla"></tbody>
+      </table>
+    </div>
+    <p class="note">Ejemplo: si el camión tenía 100 km al cargar 60 litros y luego tiene 250 km, recorrió 150 km con esa carga. Consumo = 150 / 60 = 2,5 km por litro, o 40 litros cada 100 km. Cada carga se compara con la anterior del mismo camión.</p>
+  </section>
+</main>
+
+<script>
+const K = 'consumo-camiones-v1';
+let registros = [];
+try { registros = JSON.parse(localStorage.getItem(K)) || []; } catch (e) { registros = []; }
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (n, d = 2) => n.toLocaleString('es-AR', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+function guardar() {
+  try { localStorage.setItem(K, JSON.stringify(registros)); } catch (e) {}
+}
+
+function calcular() {
+  const ord = [...registros].sort((a, b) =>
+    a.patente.localeCompare(b.patente) || a.km - b.km || a.fecha.localeCompare(b.fecha));
+  const filas = [];
+  let prev = null;
+  for (const r of ord) {
+    const fila = { ...r, kmAnt: null, dist: null, kmL: null, l100: null, aviso: '' };
+    if (prev && prev.patente === r.patente) {
+      fila.kmAnt = prev.km;
+      const d = r.km - prev.km;
+      fila.dist = d;
+      if (d > 0 && r.litros > 0) {
+        fila.kmL = d / r.litros;
+        fila.l100 = (r.litros / d) * 100;
+      } else {
+        fila.aviso = 'Revisar km';
+      }
+    }
+    filas.push(fila);
+    prev = r;
+  }
+  return filas;
+}
+
+function render() {
+  const filas = calcular();
+
+  $('tabla').innerHTML = filas.length ? filas.map(f => `
+    <tr>
+      <td class="l"><b>${esc(f.patente)}</b></td>
+      <td class="l">${esc(f.fecha || '')}</td>
+      <td class="num">${f.kmAnt === null ? '—' : fmt(f.kmAnt, 0)}</td>
+      <td class="num">${fmt(f.km, 0)}</td>
+      <td class="num">${f.dist === null ? '—' : (f.dist > 0 ? fmt(f.dist, 0) : '<span class="warn">' + f.aviso + '</span>')}</td>
+      <td class="num">${fmt(f.litros)}</td>
+      <td class="num ${f.kmL ? 'good' : ''}">${f.kmL ? fmt(f.kmL) : '—'}</td>
+      <td class="num ${f.l100 ? 'good' : ''}">${f.l100 ? fmt(f.l100) : '—'}</td>
+      <td><button class="del" data-id="${esc(f.id)}" type="button" aria-label="Borrar carga">Borrar</button></td>
+    </tr>`).join('')
+    : '<tr><td colspan="9" class="empty">Todavía no hay cargas registradas.</td></tr>';
+
+  const porPatente = {};
+  for (const f of filas) {
+    if (f.dist === null || !(f.dist > 0)) continue;
+    const p = porPatente[f.patente] || (porPatente[f.patente] = { km: 0, litros: 0, cargas: 0 });
+    p.km += f.dist;
+    p.litros += f.litros;
+    p.cargas += 1;
+  }
+  const claves = Object.keys(porPatente).sort();
+  $('resumen').innerHTML = claves.length ? claves.map(k => {
+    const p = porPatente[k];
+    return `
+      <div class="kpi">
+        <div class="l" style="color:var(--mut);font-size:13px">Patente</div>
+        <b>${esc(k)}</b>
+        <div class="num" style="font-size:14px;margin-top:6px">
+          ${fmt(p.km, 0)} km recorridos · ${fmt(p.litros)} L · ${p.cargas} tramo(s)
+        </div>
+        <div class="num good" style="font-size:15px;margin-top:6px">
+          ${fmt(p.km / p.litros)} km/L · ${fmt((p.litros / p.km) * 100)} L/100 km
+        </div>
+      </div>`;
+  }).join('')
+  : '<div class="empty">Se necesitan al menos dos cargas del mismo camión para calcular el consumo.</div>';
+}
+
+function hoyISO() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+$('f-fecha').value = hoyISO();
+
+$('f-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const patente = $('f-patente').value.trim().toUpperCase();
+  const fecha = $('f-fecha').value || hoyISO();
+  const litros = parseFloat($('f-litros').value);
+  const km = parseFloat($('f-km').value);
+  const msg = $('msg');
+
+  if (!patente) { msg.className = 'msg warn'; msg.textContent = 'Ingresá la patente.'; return; }
+  if (!(litros > 0)) { msg.className = 'msg warn'; msg.textContent = 'Los litros deben ser mayores a cero.'; return; }
+  if (!(km >= 0)) { msg.className = 'msg warn'; msg.textContent = 'Ingresá los kilómetros del camión.'; return; }
+
+  registros.push({
+    id: String(Date.now()) + Math.random().toString(36).slice(2, 7),
+    patente, fecha, litros, km
+  });
+  guardar();
+  render();
+
+  $('f-litros').value = '';
+  $('f-km').value = '';
+  $('f-patente').value = patente;
+  msg.className = 'msg good';
+  msg.textContent = 'Carga agregada.';
+  $('f-litros').focus();
+});
+
+$('tabla').addEventListener('click', e => {
+  const b = e.target.closest('button[data-id]');
+  if (!b) return;
+  registros = registros.filter(r => r.id !== b.dataset.id);
+  guardar();
+  render();
+});
+
+$('btn-borrar-todo').addEventListener('click', () => {
+  registros = [];
+  guardar();
+  render();
+  $('msg').className = 'msg';
+  $('msg').textContent = 'Datos borrados.';
+});
+
+render();
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+<div id="login" style="position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;z-index:9">
+  <form id="l-form" class="card" style="width:min(340px,90vw);display:grid;gap:10px">
+    <h2>Ingreso</h2>
+    <label>Usuario <input id="l-user" required autocomplete="username"></label>
+    <label>Clave <input id="l-pass" type="password" required autocomplete="current-password"></label>
+    <button type="submit">Ingresar</button>
+    <div id="l-msg" class="msg warn" role="alert"></div>
+  </form>
+</div>
+<script>
+const USUARIO = 'admin';
+const HASH_CLAVE = '8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92';
+
+async function sha256(texto) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+document.getElementById('l-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const user = document.getElementById('l-user').value.trim();
+  const pass = document.getElementById('l-pass').value;
+  const ok = user === USUARIO && (await sha256(pass)) === HASH_CLAVE;
+  if (ok) {
+    document.getElementById('login').style.display = 'none';
+    document.getElementById('app').style.display = '';
+  } else {
+    document.getElementById('l-msg').textContent = 'Usuario o clave incorrectos.';
+    document.getElementById('l-pass').value = '';
+  }
+});
+</script>
+</body>
+</html>
